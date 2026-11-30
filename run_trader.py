@@ -1,15 +1,16 @@
 import schedule
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 import zoneinfo
 import yfinance as yf
 
 from signals.scanner import scan, fetch
 from signals.indicators import add_indicators
+from signals.news import refresh_cache
 from broker.alpaca import get_account, get_positions, place_buy, place_sell
 from logs.logger import log_buy, log_sell, log_equity, update_trailing_stop, get_stop_price
 from config import (
-    CAPITAL, MAX_POSITIONS,
+    WATCHLIST, CAPITAL, MAX_POSITIONS,
     STOP_LOSS_PCT, TRAILING_STOP_PCT,
     RISK_PER_TRADE, MAX_POSITION_PCT,
     ATR_PERIOD, EMA_PERIOD, SMA_PERIOD, RSI_PERIOD,
@@ -29,10 +30,11 @@ def is_market_open() -> bool:
     return market_open <= now <= market_close
 
 
-def calc_shares(account_equity: float, price: float, atr_value: float) -> int:
-    """ATR-based position sizing: risk RISK_PER_TRADE% of equity per ATR move."""
+def calc_shares(account_equity: float, price: float, atr_value: float,
+                news_mult: float = 1.0) -> int:
+    """ATR-based position sizing with optional news sentiment multiplier."""
     dollar_risk   = account_equity * RISK_PER_TRADE
-    shares_by_atr = int(dollar_risk / atr_value) if atr_value > 0 else 0
+    shares_by_atr = int(dollar_risk / atr_value * news_mult) if atr_value > 0 else 0
     max_shares    = int((account_equity * MAX_POSITION_PCT) // price)
     return max(1, min(shares_by_atr, max_shares))
 
@@ -53,21 +55,21 @@ def get_price(ticker: str) -> float:
     return float(df["Close"].iloc[-1])
 
 
-def check_stops(positions: list[dict], tight: bool = False) -> list[str]:
+def check_stops(positions: list[dict], tight: bool = False) -> list[tuple]:
     """
     Check every open position against hard stop and trailing stop.
     tight=True uses TRAILING_STOP_PCT_TIGHT (deep correction mode).
-    Returns list of (ticker, reason) that need to be sold.
+    Returns list of (ticker, reason).
     """
     trail_pct = TRAILING_STOP_PCT_TIGHT if tight else TRAILING_STOP_PCT
-    to_sell = []
+    to_sell   = []
     for p in positions:
-        ticker  = p["ticker"]
-        price   = p["current_price"]
-        entry   = p["entry_price"]
+        ticker = p["ticker"]
+        price  = p["current_price"]
+        entry  = p["entry_price"]
 
-        new_trail = update_trailing_stop(ticker, price, trail_pct)
-        hard_stop = entry * (1 - STOP_LOSS_PCT)
+        new_trail      = update_trailing_stop(ticker, price, trail_pct)
+        hard_stop      = entry * (1 - STOP_LOSS_PCT)
         effective_stop = max(hard_stop, new_trail or hard_stop)
 
         if price <= effective_stop:
@@ -90,12 +92,12 @@ def run_once():
 
     account   = get_account()
     positions = get_positions()
-    signals         = scan()
+    signals   = scan()
+
     deep_correction = signals.get("sector") == "deep_correction"
     if deep_correction:
         print("  [!] DEEP CORRECTION MODE — no new entries, tight stops active")
 
-    # Log equity snapshot
     log_equity(account["equity"])
 
     print(f"\n  Equity:         ${account['equity']:,.2f}")
@@ -122,9 +124,10 @@ def run_once():
             log_sell(ticker, p["current_price"], reason)
 
     # --- Sell signals ---
-    positions = get_positions()
-    held = {p["ticker"]: p for p in positions}
-    sell_tickers = [t for t in signals["sell"] if t in held and t not in [x[0] for x in stops_hit]]
+    positions   = get_positions()
+    held        = {p["ticker"]: p for p in positions}
+    sell_tickers = [t for t in signals["sell"]
+                    if t in held and t not in [x[0] for x in stops_hit]]
 
     if sell_tickers:
         print(f"\n  SELL SIGNALS: {sell_tickers}")
@@ -140,6 +143,7 @@ def run_once():
     open_count = len(positions)
     held       = {p["ticker"] for p in positions}
     slots      = MAX_POSITIONS - open_count
+    news_mults = signals.get("news_mult", {})
 
     all_buys    = signals.get("buy", [])
     all_bounces = signals.get("bounce", [])
@@ -152,7 +156,8 @@ def run_once():
             print(f"  BOUNCE SIGNALS: {all_bounces} (half-size, sector recovering)")
         equity = account["equity"]
 
-        for ticker, is_bounce in [(t, False) for t in all_buys] + [(t, True) for t in all_bounces]:
+        for ticker, is_bounce in ([(t, False) for t in all_buys] +
+                                   [(t, True)  for t in all_bounces]):
             if slots <= 0:
                 break
             if ticker in held:
@@ -163,18 +168,21 @@ def run_once():
                 continue
 
             atr_val = get_atr(ticker)
+            nmult   = news_mults.get(ticker, 1.0)
             if atr_val <= 0:
-                shares = int((equity * MAX_POSITION_PCT) // price)
+                shares = int((equity * MAX_POSITION_PCT * nmult) // price)
             else:
-                shares = calc_shares(equity, price, atr_val)
+                shares = calc_shares(equity, price, atr_val, nmult)
 
-            # Bounce entries get half the normal position size
             if is_bounce:
                 shares = max(1, int(shares * BOUNCE_SIZE_MULT))
 
             if shares < 1 or shares * price > account["cash"]:
                 print(f"  SKIP {ticker} — insufficient cash (${price:.2f}/sh)")
                 continue
+
+            if nmult != 1.0:
+                print(f"  [News] {ticker} size mult={nmult:.1f}")
 
             hard_stop = round(price * (1 - STOP_LOSS_PCT), 2)
             place_buy(ticker, shares)
@@ -186,14 +194,28 @@ def run_once():
     print(f"\n  Done. Next scheduled run: tomorrow 09:35 ET.")
 
 
+def refresh_news():
+    """Hourly news cache refresh (runs regardless of market hours)."""
+    print(f"\n  [News] Refreshing cache — {datetime.now(ET).strftime('%H:%M ET')}")
+    refresh_cache(WATCHLIST)
+
+
 if __name__ == "__main__":
-    print("Momentum Trader v2 starting...")
-    print("Runs at 09:35 ET Mon–Fri. Running once now.\n")
+    print("Momentum Trader v3 starting...")
+    print(f"Watching {len(WATCHLIST)} instruments across AI, Tech, Energy, Financials, Healthcare, Commodities")
+    print("Trading: 09:35 ET Mon-Fri | News refresh: every hour\n")
+
+    # Initial news fetch
+    refresh_news()
 
     run_once()
 
+    # Schedule trading run
     for day in ["monday", "tuesday", "wednesday", "thursday", "friday"]:
         getattr(schedule.every(), day).at("09:35").do(run_once)
+
+    # Schedule hourly news refresh
+    schedule.every().hour.do(refresh_news)
 
     while True:
         schedule.run_pending()

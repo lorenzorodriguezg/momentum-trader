@@ -5,49 +5,71 @@ load_dotenv()
 
 # --- Universe ---
 WATCHLIST = [
-    "NVDA", "AMD", "AVGO", "TSM", "MU", "MRVL",   # Chips & AI Memory
-    "MSFT", "GOOGL", "META", "AMZN", "AAPL",        # Big Tech
-    "CRM", "PLTR", "ARM", "ORCL",                    # AI Software & Cloud
-    "ASML", "ANET", "APP",                            # Infrastructure & AI Apps
+    # AI & Chips
+    "NVDA", "AMD", "AVGO", "TSM", "MU", "MRVL",
+    # Big Tech
+    "MSFT", "GOOGL", "META", "AMZN", "AAPL",
+    # AI Software & Cloud
+    "CRM", "PLTR", "ARM", "ORCL",
+    # Infrastructure & AI Apps
+    "ASML", "ANET", "APP",
+    # EV & Mobility
+    "TSLA", "UBER",
+    # Energy
+    "XOM", "CVX", "COP",
+    # Financials
+    "JPM", "GS", "V",
+    # Healthcare & Biotech
+    "LLY", "UNH", "ISRG",
+    # Commodities (ETFs)
+    "GLD", "SLV", "USO", "GDX",
 ]
 
-SECTOR_ETF = "QQQ"   # Only open new positions when QQQ is above its SMA
+SECTOR_ETF = "QQQ"   # Default sector filter
+
+# Per-ticker sector ETF — stocks not listed here use QQQ
+SECTOR_MAP = {
+    "XOM": "XLE", "CVX": "XLE", "COP": "XLE", "USO": "XLE",
+    "JPM": "XLF", "GS": "XLF", "V": "XLF",
+    "LLY": "XLV", "UNH": "XLV", "ISRG": "XLV",
+    "GLD": "GLD", "SLV": "GLD", "GDX": "GLD",
+}
 
 # --- Trend & momentum ---
-SMA_PERIOD    = 50   # Long-term trend filter
-EMA_PERIOD    = 20   # Short-term trend filter (faster)
+SMA_PERIOD    = 50
+EMA_PERIOD    = 20
 RSI_PERIOD    = 14
 MACD_FAST     = 12
 MACD_SLOW     = 26
 MACD_SIGNAL   = 9
 ATR_PERIOD    = 14
 
-# --- Signal thresholds ---
-RSI_ENTRY_LOW  = 45   # RSI must have dipped here recently (pullback)
-RSI_EXIT       = 72   # Take profit when overbought
-MACD_LOOKBACK  = 5    # MACD bullish crossover must have happened within N days
+# --- Signal thresholds (more aggressive) ---
+RSI_ENTRY_LOW  = 50   # Raised 45→50: more pullbacks qualify
+RSI_EXIT       = 72
+MACD_LOOKBACK  = 7    # Raised 5→7: more crossovers caught
 
 # --- Sector filter ---
-SECTOR_EMA_PERIOD = 20   # QQQ must be above this EMA (faster than SMA50)
+SECTOR_EMA_PERIOD = 20
 
-# --- Bounce recovery (post-correction entries) ---
-BOUNCE_RSI_FLOOR  = 30   # RSI must have crashed this low recently
-BOUNCE_RSI_RECOV  = 38   # RSI must recover above this (raised: need more confirmation)
-BOUNCE_MIN_GAIN   = 0.07 # 2-day price gain must exceed this (raised: avoid falling knives)
-BOUNCE_SIZE_MULT  = 0.35 # Use 35% position size on bounce entries (reduced: more cautious)
+# --- Bounce recovery ---
+BOUNCE_RSI_FLOOR  = 30
+BOUNCE_RSI_RECOV  = 35   # Back to 35 (less strict)
+BOUNCE_MIN_GAIN   = 0.05 # Lowered 7%→5%: catch bounces earlier
+BOUNCE_SIZE_MULT  = 0.50 # Back to 50%
 
-# --- Deep correction mode (blocks ALL new entries) ---
-DEEP_CORRECTION_RSI_THRESHOLD = 38    # When QQQ RSI < this → no new entries at all
-TRAILING_STOP_PCT_TIGHT       = 0.035 # Tighter trailing stop during deep correction
+# --- Deep correction mode (much harder to trigger) ---
+DEEP_CORRECTION_RSI_THRESHOLD = 30    # Lowered 38→30: allow trading in mild pullbacks
+TRAILING_STOP_PCT_TIGHT       = 0.035
 
-# --- Risk management ---
-STOP_LOSS_PCT     = 0.07   # Hard stop: 7% below entry
-TRAILING_STOP_PCT = 0.05   # Trailing stop: 5% below highest price since entry
-RISK_PER_TRADE    = 0.01   # ATR-based sizing: risk 1% of equity per ATR move
-MAX_POSITION_PCT  = 0.15   # No single position > 15% of equity
+# --- Risk management (more aggressive) ---
+STOP_LOSS_PCT     = 0.07
+TRAILING_STOP_PCT = 0.05
+RISK_PER_TRADE    = 0.015  # Raised 1%→1.5% per trade
+MAX_POSITION_PCT  = 0.20   # Raised 15%→20% max per position
 
 # --- Position sizing ---
-MAX_POSITIONS = 10
+MAX_POSITIONS = 15     # Raised 10→15
 CAPITAL       = 100000.0
 
 # --- Alpaca ---

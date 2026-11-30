@@ -3,8 +3,9 @@ import pandas as pd
 from datetime import datetime, timedelta
 
 from signals.indicators import add_indicators
+from signals.news import get_sentiment
 from config import (
-    WATCHLIST, SECTOR_ETF,
+    WATCHLIST, SECTOR_ETF, SECTOR_MAP,
     SMA_PERIOD, EMA_PERIOD, RSI_PERIOD,
     MACD_FAST, MACD_SLOW, MACD_SIGNAL, MACD_LOOKBACK,
     ATR_PERIOD, RSI_ENTRY_LOW, RSI_EXIT,
@@ -24,18 +25,25 @@ def fetch(ticker: str, days: int = 200) -> pd.DataFrame:
     return df
 
 
-def _sector_status() -> str:
+def _get_sector_status(etf: str, _cache: dict = {}) -> str:
     """
-    Returns:
-      'healthy'          — QQQ above EMA20
-      'recovering'       — QQQ below EMA20 but bouncing >= 3.5% in 2 days
-      'weak'             — QQQ below EMA20, not bouncing
-      'deep_correction'  — QQQ below EMA20 AND QQQ RSI < DEEP_CORRECTION_RSI_THRESHOLD
-                            No new entries in this state.
+    Returns sector health for a given ETF ticker.
+    Results are cached per run to avoid re-fetching the same ETF.
+
+    States:
+      healthy         — ETF above EMA20
+      recovering      — ETF below EMA20 but bounced >=3.5% in 2 days
+      weak            — ETF below EMA20, not bouncing
+      deep_correction — ETF below EMA20 AND ETF RSI < DEEP_CORRECTION_RSI_THRESHOLD
     """
-    df = fetch(SECTOR_ETF)
+    if etf in _cache:
+        return _cache[etf]
+
+    df = fetch(etf)
     if df.empty:
-        return 'healthy'
+        _cache[etf] = "healthy"
+        return "healthy"
+
     df = add_indicators(df, sma_period=SMA_PERIOD, ema_period=SECTOR_EMA_PERIOD,
                         rsi_period=RSI_PERIOD)
     last  = df.iloc[-1]
@@ -44,23 +52,23 @@ def _sector_status() -> str:
     rsi   = float(last["rsi"])
 
     if price > ema:
-        return 'healthy'
+        status = "healthy"
+    elif rsi < DEEP_CORRECTION_RSI_THRESHOLD:
+        status = "deep_correction"
+    elif len(df) >= 3:
+        two_day_gain = (price - float(df["Close"].iloc[-3])) / float(df["Close"].iloc[-3])
+        status = "recovering" if two_day_gain >= 0.035 else "weak"
+    else:
+        status = "weak"
 
-    # Deep correction: oversold sector — no entries at all
-    if rsi < DEEP_CORRECTION_RSI_THRESHOLD:
-        print(f"  [Sector] DEEP CORRECTION — QQQ RSI={rsi:.1f} below {DEEP_CORRECTION_RSI_THRESHOLD}, no new entries")
-        return 'deep_correction'
+    print(f"  [Sector {etf}] {status} — RSI={rsi:.1f}  price/EMA={price/ema:.3f}")
+    _cache[etf] = status
+    return status
 
-    # Bouncing despite being below EMA
-    if len(df) >= 3:
-        two_days_ago = float(df["Close"].iloc[-3])
-        two_day_gain = (price - two_days_ago) / two_days_ago
-        if two_day_gain >= 0.035:
-            print(f"  [Sector] QQQ recovering — {two_day_gain:+.1%} in 2 days")
-            return 'recovering'
 
-    print(f"  [Sector] QQQ weak — ${price:.2f} below EMA20 ${ema:.2f}")
-    return 'weak'
+def _sector_status() -> str:
+    """Legacy single-sector status (uses default SECTOR_ETF=QQQ). Kept for run_trader."""
+    return _get_sector_status.__wrapped__(SECTOR_ETF) if hasattr(_get_sector_status, "__wrapped__")            else _get_sector_status(SECTOR_ETF, {})
 
 
 def _macd_bullish_crossover(df: pd.DataFrame, lookback: int = MACD_LOOKBACK) -> bool:
@@ -82,10 +90,6 @@ def _macd_bearish_crossover(df: pd.DataFrame, lookback: int = MACD_LOOKBACK) -> 
 
 
 def _is_bounce_recovery(df: pd.DataFrame) -> bool:
-    """
-    True when a stock had a deep RSI crash (< BOUNCE_RSI_FLOOR) and is now
-    bouncing back above BOUNCE_RSI_RECOV with a strong 2-day price gain.
-    """
     if len(df) < 5:
         return False
     rsi_min5 = float(df["rsi"].iloc[-5:].min())
@@ -98,36 +102,56 @@ def _is_bounce_recovery(df: pd.DataFrame) -> bool:
     return two_day_gain >= BOUNCE_MIN_GAIN
 
 
+def _news_size_mult(ticker: str) -> float:
+    """
+    Adjust position size based on news sentiment.
+      sentiment > +0.3  → 1.1x (10% larger)
+      neutral           → 1.0x
+      sentiment < -0.3  → 0.7x (30% smaller, negative headlines)
+    """
+    s = get_sentiment(ticker)
+    if s > 0.3:
+        return 1.1
+    if s < -0.3:
+        return 0.7
+    return 1.0
+
+
 def scan(watchlist: list[str] = WATCHLIST) -> dict:
     """
-    Returns {"buy": [...], "sell": [...], "bounce": [...]}
+    Returns {"buy": [...], "sell": [...], "bounce": [...], "sector": str,
+             "news_mult": {ticker: float}}
 
-    Sector states and what they allow:
-      healthy         → standard buy signals
-      recovering/weak → bounce signals only (35% position size)
-      deep_correction → NO new entries; exits still run
+    Per-sector filtering: each ticker is checked against its own sector ETF
+    (from SECTOR_MAP), defaulting to QQQ. This allows financials/healthcare
+    to trade even when QQQ is weak.
 
     Buy conditions (sector healthy):
       1. Price above EMA20
       2. RSI dipped <= RSI_ENTRY_LOW in last 15 days
       3. MACD bullish crossover within last MACD_LOOKBACK days
-      4. RSI currently < RSI_EXIT
+      4. RSI < RSI_EXIT
 
     Bounce conditions (sector recovering/weak):
       1. RSI crashed < BOUNCE_RSI_FLOOR in last 5 days
-      2. RSI recovered above BOUNCE_RSI_RECOV (38)
-      3. 2-day gain >= BOUNCE_MIN_GAIN (7%)
+      2. RSI recovered above BOUNCE_RSI_RECOV
+      3. 2-day gain >= BOUNCE_MIN_GAIN
       4. RSI < RSI_EXIT
 
     Sell conditions (always):
-      1. RSI >= RSI_EXIT (overbought)
+      1. RSI >= RSI_EXIT
       2. MACD bearish crossover
       3. Price below EMA20
     """
-    sector = _sector_status()
-    buys, sells, bounces = [], [], []
+    # Clear per-run sector cache
+    _get_sector_status.__defaults__[0].clear() if _get_sector_status.__defaults__ else None
 
-    min_bars = SMA_PERIOD + MACD_SLOW + MACD_SIGNAL + 5
+    # Fresh sector cache for this scan run
+    sector_cache = {}
+
+    buys, sells, bounces = [], [], []
+    news_mult = {}
+    min_bars  = SMA_PERIOD + MACD_SLOW + MACD_SIGNAL + 5
 
     for ticker in watchlist:
         df = fetch(ticker)
@@ -136,12 +160,9 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
 
         df = add_indicators(
             df,
-            sma_period=SMA_PERIOD,
-            ema_period=EMA_PERIOD,
+            sma_period=SMA_PERIOD, ema_period=EMA_PERIOD,
             rsi_period=RSI_PERIOD,
-            macd_fast=MACD_FAST,
-            macd_slow=MACD_SLOW,
-            macd_signal=MACD_SIGNAL,
+            macd_fast=MACD_FAST, macd_slow=MACD_SLOW, macd_signal=MACD_SIGNAL,
             atr_period=ATR_PERIOD,
         )
 
@@ -149,7 +170,7 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
         price = float(today["Close"])
         rsi   = float(today["rsi"])
 
-        # --- Sell signals (always check regardless of sector) ---
+        # --- Sell signals (always) ---
         rsi_overbought = rsi >= RSI_EXIT
         macd_bearish   = _macd_bearish_crossover(df)
         ema_break      = price < float(today["ema"])
@@ -160,29 +181,45 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
 
         not_overbought = rsi < RSI_EXIT
 
-        # --- Deep correction: no new entries ---
-        if sector == 'deep_correction':
+        # Per-ticker sector status
+        etf    = SECTOR_MAP.get(ticker, SECTOR_ETF)
+        sector = _get_sector_status(etf, sector_cache)
+
+        if sector == "deep_correction":
             continue
 
         # --- Standard buy (sector healthy) ---
-        if sector == 'healthy':
+        if sector == "healthy":
             price_above_ema = price > float(today["ema"])
             rsi_dipped      = float(df["rsi"].iloc[-15:].min()) <= RSI_ENTRY_LOW
             macd_bullish    = _macd_bullish_crossover(df)
             if price_above_ema and rsi_dipped and macd_bullish and not_overbought:
+                news_mult[ticker] = _news_size_mult(ticker)
                 buys.append(ticker)
 
         # --- Bounce recovery (sector recovering/weak) ---
-        elif sector in ('recovering', 'weak'):
+        elif sector in ("recovering", "weak"):
             if not_overbought and _is_bounce_recovery(df):
+                news_mult[ticker] = _news_size_mult(ticker)
                 bounces.append(ticker)
 
-    return {"buy": buys, "sell": sells, "bounce": bounces, "sector": sector}
+    # Overall sector for display (use QQQ)
+    qqq_sector = _get_sector_status(SECTOR_ETF, sector_cache)
+
+    return {
+        "buy":      buys,
+        "sell":     sells,
+        "bounce":   bounces,
+        "sector":   qqq_sector,
+        "news_mult": news_mult,
+    }
 
 
 if __name__ == "__main__":
     results = scan()
-    print("SECTOR:         ", results["sector"])
+    print("QQQ SECTOR:     ", results["sector"])
     print("BUY signals:    ", results["buy"])
     print("BOUNCE signals: ", results["bounce"])
     print("SELL signals:   ", results["sell"])
+    if results["news_mult"]:
+        print("NEWS MULT:      ", results["news_mult"])

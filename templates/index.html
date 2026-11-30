@@ -322,9 +322,51 @@
     {% endif %}
   </div>
 
+  <!-- News Feed -->
+  <div class="card">
+    <div class="section-title">News Feed &amp; Sentiment</div>
+    {% if news %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Ticker</th>
+          <th>Headline</th>
+          <th>Source</th>
+          <th>Time</th>
+          <th style="text-align:center">Sentiment</th>
+        </tr></thead>
+        <tbody>
+          {% for item in news %}
+          <tr>
+            <td><span class="pill {% if sentiments.get(item.ticker, 0) > 0.3 %}buy{% elif sentiments.get(item.ticker, 0) < -0.3 %}sell{% else %}neutral{% endif %}">{{ item.ticker }}</span></td>
+            <td style="max-width:420px;white-space:normal;line-height:1.4">{{ item.title }}</td>
+            <td style="color:var(--muted)">{{ item.publisher }}</td>
+            <td style="color:var(--muted)">{{ item.published }}</td>
+            <td style="text-align:center">
+              {% if item.score > 0.3 %}
+                <span style="color:#4ade80">▲ Pos</span>
+              {% elif item.score < -0.3 %}
+                <span style="color:#f87171">▼ Neg</span>
+              {% else %}
+                <span style="color:var(--muted)">— Neu</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <div class="table-wrap"><div style="padding:16px 18px">
+        <span class="empty">No news cached yet — news refreshes hourly when the trader is running</span>
+      </div></div>
+    {% endif %}
+  </div>
+
+
 </div>
 
-<footer>Momentum Trader v2 · Paper Trading Only · Not financial advice</footer>
+<footer>Momentum Trader v3 · Paper Trading Only · Not financial advice</footer>
 
 <script>
   // Countdown timer

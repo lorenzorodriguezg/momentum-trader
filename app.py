@@ -7,6 +7,7 @@ import json
 from broker.alpaca import get_account, get_positions
 from logs.logger import get_trades, get_equity_curve, get_performance, get_stop_price
 from signals.scanner import scan
+from signals.news import get_all_headlines, get_sentiment
 from signals.indicators import add_indicators
 from config import WATCHLIST, SMA_PERIOD, EMA_PERIOD, RSI_PERIOD, MAX_POSITIONS, CAPITAL
 from config import MACD_FAST, MACD_SLOW, MACD_SIGNAL, ATR_PERIOD
@@ -87,6 +88,9 @@ def index():
     chart_labels  = [p["date"] for p in curve[-90:]]  # last 90 data points
     chart_values  = [p["equity"] for p in curve[-90:]]
 
+    news      = get_all_headlines(WATCHLIST, n=25)
+    sentiments = {t: get_sentiment(t) for t in WATCHLIST}
+
     return render_template(
         "index.html",
         account=type("A", (), account)(),
@@ -100,8 +104,10 @@ def index():
         capital=CAPITAL,
         updated=updated,
         max_positions=MAX_POSITIONS,
+        news=news,
+        sentiments=sentiments,
     )
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5000)
+    app.run(debug=True, port=5001)
