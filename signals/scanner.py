@@ -12,6 +12,7 @@ from config import (
     SECTOR_EMA_PERIOD,
     BOUNCE_RSI_FLOOR, BOUNCE_RSI_RECOV, BOUNCE_MIN_GAIN,
     DEEP_CORRECTION_RSI_THRESHOLD,
+    EMA_BUY_TOLERANCE, MACD_RECOVERING_SIZE_MULT, EMA_SELL_THRESHOLD,
 )
 
 
@@ -31,10 +32,11 @@ def _get_sector_status(etf: str, _cache: dict = {}) -> str:
     Results are cached per run to avoid re-fetching the same ETF.
 
     States:
-      healthy         — ETF above EMA20
-      recovering      — ETF below EMA20 but bounced >=3.5% in 2 days
-      weak            — ETF below EMA20, not bouncing
-      deep_correction — ETF below EMA20 AND ETF RSI < DEEP_CORRECTION_RSI_THRESHOLD
+      healthy          — ETF above EMA20
+      macd_recovering  — ETF below EMA20 but MACD bullish + RSI > 40 (gradual recovery)
+      recovering       — ETF below EMA20, MACD bearish, but bounced >=3.5% in 2 days
+      weak             — ETF below EMA20, MACD bearish, not bouncing
+      deep_correction  — ETF below EMA20 AND ETF RSI < DEEP_CORRECTION_RSI_THRESHOLD
     """
     if etf in _cache:
         return _cache[etf]
@@ -45,23 +47,28 @@ def _get_sector_status(etf: str, _cache: dict = {}) -> str:
         return "healthy"
 
     df = add_indicators(df, sma_period=SMA_PERIOD, ema_period=SECTOR_EMA_PERIOD,
-                        rsi_period=RSI_PERIOD)
-    last  = df.iloc[-1]
-    price = float(last["Close"])
-    ema   = float(last["ema"])
-    rsi   = float(last["rsi"])
+                        rsi_period=RSI_PERIOD,
+                        macd_fast=MACD_FAST, macd_slow=MACD_SLOW, macd_signal=MACD_SIGNAL)
+    last      = df.iloc[-1]
+    price     = float(last["Close"])
+    ema       = float(last["ema"])
+    rsi       = float(last["rsi"])
+    macd_bull = float(last["macd"]) > float(last["macd_signal"])
 
     if price > ema:
         status = "healthy"
     elif rsi < DEEP_CORRECTION_RSI_THRESHOLD:
         status = "deep_correction"
+    elif macd_bull and rsi > 40:
+        # Sector MACD turned positive despite being below EMA — gradual recovery
+        status = "macd_recovering"
     elif len(df) >= 3:
         two_day_gain = (price - float(df["Close"].iloc[-3])) / float(df["Close"].iloc[-3])
         status = "recovering" if two_day_gain >= 0.035 else "weak"
     else:
         status = "weak"
 
-    print(f"  [Sector {etf}] {status} — RSI={rsi:.1f}  price/EMA={price/ema:.3f}")
+    print(f"  [Sector {etf}] {status} — RSI={rsi:.1f}  price/EMA={price/ema:.3f}  MACD={'Bull' if macd_bull else 'Bear'}")
     _cache[etf] = status
     return status
 
@@ -173,7 +180,8 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
         # --- Sell signals (always) ---
         rsi_overbought = rsi >= RSI_EXIT
         macd_bearish   = _macd_bearish_crossover(df)
-        ema_break      = price < float(today["ema"])
+        # Only sell on EMA break if price is meaningfully below (not a 0.1% dip)
+        ema_break      = price < float(today["ema"]) * EMA_SELL_THRESHOLD
 
         if rsi_overbought or macd_bearish or ema_break:
             sells.append(ticker)
@@ -188,17 +196,29 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
         if sector == "deep_correction":
             continue
 
-        # --- Standard buy (sector healthy) ---
+        # --- Standard buy (sector healthy or macd_recovering/recovering) ---
+        near_or_above_ema = price >= float(today["ema"]) * EMA_BUY_TOLERANCE
+        rsi_dipped        = float(df["rsi"].iloc[-15:].min()) <= RSI_ENTRY_LOW
+        macd_bullish      = _macd_bullish_crossover(df)
+
         if sector == "healthy":
-            price_above_ema = price > float(today["ema"])
-            rsi_dipped      = float(df["rsi"].iloc[-15:].min()) <= RSI_ENTRY_LOW
-            macd_bullish    = _macd_bullish_crossover(df)
-            if price_above_ema and rsi_dipped and macd_bullish and not_overbought:
+            if near_or_above_ema and rsi_dipped and macd_bullish and not_overbought:
                 news_mult[ticker] = _news_size_mult(ticker)
                 buys.append(ticker)
 
-        # --- Bounce recovery (sector recovering/weak) ---
-        elif sector in ("recovering", "weak"):
+        elif sector in ("macd_recovering", "recovering"):
+            # Allow standard buys for stocks above (or near) their own EMA20
+            # Apply slight size reduction via MACD_RECOVERING_SIZE_MULT in run_trader
+            if near_or_above_ema and rsi_dipped and macd_bullish and not_overbought:
+                news_mult[ticker] = _news_size_mult(ticker) * MACD_RECOVERING_SIZE_MULT
+                buys.append(ticker)
+            # Also check for oversold bounce
+            elif not_overbought and _is_bounce_recovery(df):
+                news_mult[ticker] = _news_size_mult(ticker)
+                bounces.append(ticker)
+
+        # --- Bounce only (sector weak) ---
+        elif sector == "weak":
             if not_overbought and _is_bounce_recovery(df):
                 news_mult[ticker] = _news_size_mult(ticker)
                 bounces.append(ticker)
