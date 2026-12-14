@@ -12,7 +12,7 @@ from config import (
     SECTOR_EMA_PERIOD,
     BOUNCE_RSI_FLOOR, BOUNCE_RSI_RECOV, BOUNCE_MIN_GAIN,
     DEEP_CORRECTION_RSI_THRESHOLD,
-    EMA_BUY_TOLERANCE, MACD_RECOVERING_SIZE_MULT, EMA_SELL_THRESHOLD,
+    EMA_BUY_TOLERANCE, MACD_RECOVERING_SIZE_MULT, EMA_SELL_THRESHOLD, EMA_STABILITY_DAYS,
 )
 
 
@@ -124,6 +124,24 @@ def _news_size_mult(ticker: str) -> float:
     return 1.0
 
 
+
+def _ema_stable_above(df: pd.DataFrame, days: int = EMA_STABILITY_DAYS) -> bool:
+    """
+    True when the stock has shown sustained strength above EMA20.
+    Stocks >3% above EMA are considered stable (momentum confirmed).
+    For stocks closer to EMA, require above EMA in 2 of last 3 sessions.
+    """
+    last  = df.iloc[-1]
+    price = float(last["Close"])
+    ema   = float(last["ema"])
+    if price > ema * 1.03:
+        return True
+    recent = df.iloc[-days:]
+    above = sum(1 for i in range(len(recent))
+                if float(recent["Close"].iloc[i]) > float(recent["ema"].iloc[i]))
+    return above >= max(1, days - 1)
+
+
 def scan(watchlist: list[str] = WATCHLIST) -> dict:
     """
     Returns {"buy": [...], "sell": [...], "bounce": [...], "sector": str,
@@ -178,10 +196,13 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
         rsi   = float(today["rsi"])
 
         # --- Sell signals (always) ---
-        rsi_overbought = rsi >= RSI_EXIT
-        macd_bearish   = _macd_bearish_crossover(df)
+        rsi_overbought     = rsi >= RSI_EXIT
+        macd_currently_bear = float(today["macd"]) < float(today["macd_signal"])
+        # Only sell on MACD if crossover was recent AND MACD is still bearish now
+        # (prevents selling stocks that crossed bearish then quickly recovered)
+        macd_bearish       = _macd_bearish_crossover(df) and macd_currently_bear
         # Only sell on EMA break if price is meaningfully below (not a 0.1% dip)
-        ema_break      = price < float(today["ema"]) * EMA_SELL_THRESHOLD
+        ema_break          = price < float(today["ema"]) * EMA_SELL_THRESHOLD
 
         if rsi_overbought or macd_bearish or ema_break:
             sells.append(ticker)
@@ -197,19 +218,22 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
             continue
 
         # --- Standard buy (sector healthy or macd_recovering/recovering) ---
-        near_or_above_ema = price >= float(today["ema"]) * EMA_BUY_TOLERANCE
-        rsi_dipped        = float(df["rsi"].iloc[-15:].min()) <= RSI_ENTRY_LOW
-        macd_bullish      = _macd_bullish_crossover(df)
+        near_or_above_ema  = price >= float(today["ema"]) * EMA_BUY_TOLERANCE
+        rsi_dipped         = float(df["rsi"].iloc[-15:].min()) <= RSI_ENTRY_LOW
+        # Use current MACD state (consistent with how bearish sell works)
+        # Require macd > signal AND macd > 0 in recovering sectors (above zero line = real momentum)
+        macd_currently_bull = float(today["macd"]) > float(today["macd_signal"])
+        macd_above_zero     = float(today["macd"]) > 0
 
         if sector == "healthy":
-            if near_or_above_ema and rsi_dipped and macd_bullish and not_overbought:
+            if near_or_above_ema and rsi_dipped and macd_currently_bull and not_overbought:
                 news_mult[ticker] = _news_size_mult(ticker)
                 buys.append(ticker)
 
         elif sector in ("macd_recovering", "recovering"):
-            # Allow standard buys for stocks above (or near) their own EMA20
-            # Apply slight size reduction via MACD_RECOVERING_SIZE_MULT in run_trader
-            if near_or_above_ema and rsi_dipped and macd_bullish and not_overbought:
+            # Stock must be stably above EMA and MACD currently bullish
+            # (macd_above_zero removed: early-recovery stocks can have rising MACD below zero)
+            if near_or_above_ema and rsi_dipped and macd_currently_bull                     and not_overbought and _ema_stable_above(df):
                 news_mult[ticker] = _news_size_mult(ticker) * MACD_RECOVERING_SIZE_MULT
                 buys.append(ticker)
             # Also check for oversold bounce

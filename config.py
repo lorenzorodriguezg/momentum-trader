@@ -46,13 +46,14 @@ ATR_PERIOD    = 14
 
 # --- Signal thresholds (more aggressive) ---
 RSI_ENTRY_LOW  = 50   # Raised 45→50: more pullbacks qualify
-RSI_EXIT       = 72
+RSI_EXIT       = 68
 MACD_LOOKBACK  = 7    # Raised 5→7: more crossovers caught
 
 # --- Sector filter ---
 SECTOR_EMA_PERIOD       = 20
-EMA_BUY_TOLERANCE       = 0.99   # Allow buys when stock is within 1% below EMA20
+EMA_BUY_TOLERANCE       = 1.00   # Stock must be at or above EMA20 (strict)
 EMA_SELL_THRESHOLD      = 0.97   # Only sell on EMA break if price > 3% below EMA20
+EMA_STABILITY_DAYS      = 3      # macd_recovering: stock must be above EMA in 2 of last 3 days
 MACD_RECOVERING_SIZE_MULT = 0.90 # 90% position size when sector is macd_recovering
 
 # --- Bounce recovery ---
