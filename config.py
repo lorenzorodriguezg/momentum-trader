@@ -53,6 +53,8 @@ MACD_LOOKBACK  = 7    # Raised 5→7: more crossovers caught
 SECTOR_EMA_PERIOD       = 20
 EMA_BUY_TOLERANCE       = 1.00   # Stock must be at or above EMA20 (strict)
 EMA_SELL_THRESHOLD      = 0.97   # Only sell on EMA break if price > 3% below EMA20
+RSI_ENTRY_MAX           = 62     # Don't open new buys when RSI is already this high (exit is 68)
+MAX_EXTENSION          = 1.10   # Don't buy when price is >10% above EMA20 (chasing)
 EMA_STABILITY_DAYS      = 3      # macd_recovering: stock must be above EMA in 2 of last 3 days
 MACD_RECOVERING_SIZE_MULT = 0.90 # 90% position size when sector is macd_recovering
 

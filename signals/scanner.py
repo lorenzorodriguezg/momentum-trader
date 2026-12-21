@@ -13,6 +13,7 @@ from config import (
     BOUNCE_RSI_FLOOR, BOUNCE_RSI_RECOV, BOUNCE_MIN_GAIN,
     DEEP_CORRECTION_RSI_THRESHOLD,
     EMA_BUY_TOLERANCE, MACD_RECOVERING_SIZE_MULT, EMA_SELL_THRESHOLD, EMA_STABILITY_DAYS,
+    RSI_ENTRY_MAX, MAX_EXTENSION,
 )
 
 
@@ -175,6 +176,7 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
     sector_cache = {}
 
     buys, sells, bounces = [], [], []
+    ext = {}
     news_mult = {}
     min_bars  = SMA_PERIOD + MACD_SLOW + MACD_SIGNAL + 5
 
@@ -208,7 +210,8 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
             sells.append(ticker)
             continue
 
-        not_overbought = rsi < RSI_EXIT
+        # Entry gate stricter than exit: avoid buying extended or near-exit-RSI names
+        not_overbought = rsi < RSI_ENTRY_MAX and price <= float(today["ema"]) * MAX_EXTENSION
 
         # Per-ticker sector status
         etf    = SECTOR_MAP.get(ticker, SECTOR_ETF)
@@ -228,14 +231,14 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
         if sector == "healthy":
             if near_or_above_ema and rsi_dipped and macd_currently_bull and not_overbought:
                 news_mult[ticker] = _news_size_mult(ticker)
-                buys.append(ticker)
+                buys.append(ticker); ext[ticker] = price / float(today["ema"])
 
         elif sector in ("macd_recovering", "recovering"):
             # Stock must be stably above EMA and MACD currently bullish
             # (macd_above_zero removed: early-recovery stocks can have rising MACD below zero)
             if near_or_above_ema and rsi_dipped and macd_currently_bull                     and not_overbought and _ema_stable_above(df):
                 news_mult[ticker] = _news_size_mult(ticker) * MACD_RECOVERING_SIZE_MULT
-                buys.append(ticker)
+                buys.append(ticker); ext[ticker] = price / float(today["ema"])
             # Also check for oversold bounce
             elif not_overbought and _is_bounce_recovery(df):
                 news_mult[ticker] = _news_size_mult(ticker)
@@ -250,6 +253,7 @@ def scan(watchlist: list[str] = WATCHLIST) -> dict:
     # Overall sector for display (use QQQ)
     qqq_sector = _get_sector_status(SECTOR_ETF, sector_cache)
 
+    buys.sort(key=lambda t: ext.get(t, 9))
     return {
         "buy":      buys,
         "sell":     sells,
